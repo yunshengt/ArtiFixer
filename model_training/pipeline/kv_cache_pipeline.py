@@ -104,6 +104,7 @@ class ArtifixerKvCachePipeline(ArtifixerPipelineBase):
         show_progress: bool = False,
         progress_bar_leave: bool = True,
         max_neighbors_per_encode: int | None = None,
+        ignore_neighbors: bool = False,
     ) -> torch.Tensor:
         if negative_prompt is not None:
             logger.warning("KV-cache pipeline does not support classifier-free guidance; negative_prompt is ignored.")
@@ -126,6 +127,7 @@ class ArtifixerKvCachePipeline(ArtifixerPipelineBase):
             show_progress,
             progress_bar_leave,
             max_neighbors_per_encode,
+            ignore_neighbors=ignore_neighbors,
         )
         return self.decode_latents_to_video(latents)
 
@@ -145,6 +147,7 @@ class ArtifixerKvCachePipeline(ArtifixerPipelineBase):
         show_progress: bool = False,
         progress_bar_leave: bool = True,
         max_neighbors_per_encode: int | None = None,
+        ignore_neighbors: bool = False,
     ) -> torch.Tensor:
         condition = self.encode_video_frames(rendered_rgb.to(self.vae.device)).cpu()
 
@@ -173,9 +176,10 @@ class ArtifixerKvCachePipeline(ArtifixerPipelineBase):
             neighbor_Ks,
             prompt_embeds,
             num_inference_steps,
-            False,
-            show_progress,
-            progress_bar_leave,
+            use_exit_flag=False,
+            ignore_neighbors=ignore_neighbors,
+            show_progress=show_progress,
+            progress_bar_leave=progress_bar_leave,
         )
 
     @torch.no_grad()

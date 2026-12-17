@@ -479,7 +479,9 @@ def process_item(pipe, item, args, output_dir, rank, device, vae_temporal_scale,
         if args.save_frame_outputs_only or output_video_frames_complete(scene_dir, item):
             return
 
-    rgb_rendered = item["rgb_rendered"].unsqueeze(0).to(device)
+    # Whole-episode inputs stay on the CPU: denoise_to_latents moves rendered frames to the GPU for the VAE encode
+    # and opacity one block at a time, so a GPU copy here only costs memory (~3.6 MB/frame at 640x400).
+    rgb_rendered = item["rgb_rendered"].unsqueeze(0)
     rgb_gt = item["rgb_gt"].unsqueeze(0).to(device) if has_gt else None
     rgb_neighbors = item["rgb_neighbors"].unsqueeze(0)
     if args.max_neighbors_per_encode is None:
@@ -502,7 +504,7 @@ def process_item(pipe, item, args, output_dir, rank, device, vae_temporal_scale,
         if rgb_gt is not None:
             rgb_gt = pad_temporal(rgb_gt, pad_frames, dim=1)
 
-    opacity = item["opacity"].unsqueeze(0).to(device=device, dtype=torch.bfloat16)
+    opacity = item["opacity"].unsqueeze(0).to(dtype=torch.bfloat16)
     if pad_frames > 0:
         opacity = pad_temporal(opacity, pad_frames, dim=1)
 
@@ -538,6 +540,7 @@ def process_item(pipe, item, args, output_dir, rank, device, vae_temporal_scale,
     }
 
     if args.inference_pipeline == "kv_cache":
+        kwargs["ignore_neighbors"] = args.ignore_neighbors
         latents = pipe.denoise_to_latents(**kwargs)
         if not save_outputs:
             pipe.clear_inference_caches()
@@ -819,9 +822,13 @@ class ArtiFixerCorrector:
         self.vae_temporal_scale = pipe.vae.config.scale_factor_temporal
 
     @classmethod
-    def for_reconstructed_colmap(cls, checkpoint_pt, *, fp8_ckpt: str | None = None,
+    def for_reconstructed_colmap(cls, checkpoint_pt, *, ignore_neighbors: bool, fp8_ckpt: str | None = None,
                                  num_inference_steps: int = 4, inference_pipeline: str = "kv_cache"):
         """Build a corrector for the reconstructed_colmap trajectory path.
+
+        ignore_neighbors is required: True drops the reference views (the output callers got before
+        the keyword fix, when show_progress landed in that slot), False uses them. Requiring it makes a
+        caller written before that fix fail here instead of silently switching reference views on.
 
         split_path/save_dir are dummies here (required by the CLI parser) — they are overridden on
         every `correct_split` call. --save_frame_outputs_only skips the comparison-video encode (an
@@ -836,6 +843,7 @@ class ArtiFixerCorrector:
             "--num_inference_steps", str(num_inference_steps),
             "--save_frame_outputs_only",
             "--skip_rendered_frames",
+            *(["--ignore_neighbors"] if ignore_neighbors else []),
         ])
         return cls(args, fp8_ckpt=fp8_ckpt)
 
@@ -947,6 +955,11 @@ def add_inference_args(parser: argparse.ArgumentParser) -> None:
             "Maximum neighbor RGB frames to VAE-encode at once. Defaults to encoding all neighbors "
             "together for speed - set to 1 on memory-constrained runs."
         ),
+    )
+    parser.add_argument(
+        "--ignore_neighbors",
+        action="store_true",
+        help="Zero the reference-view (neighbor) branch at inference, as training does when it drops neighbors.",
     )
     parser.add_argument(
         "--output_suffix",
